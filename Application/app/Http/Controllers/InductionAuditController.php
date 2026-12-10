@@ -3,9 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Models\User;
+use App\Models\UserContentProgress;
 use App\Models\UserInductionEvidence;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Storage;
 
 class InductionAuditController extends Controller
@@ -29,7 +31,6 @@ class InductionAuditController extends Controller
 
         $filters = [
             'search' => trim((string) $request->query('search', '')),
-            'status' => (string) $request->query('status', ''),
             'date_from' => (string) $request->query('date_from', ''),
             'date_to' => (string) $request->query('date_to', ''),
         ];
@@ -47,33 +48,56 @@ class InductionAuditController extends Controller
             });
         }
 
-        // Indicadores gerenciales globales (respetando aislamiento del rol developer)
+        // Indicadores gerenciales globales (solo contenidos completados y evidencias vigentes deduplicadas)
+        $totalValidEvidences = (clone $baseQuery)
+            ->select('users.id')
+            ->with([
+                'inductionEvidences' => function ($q) {
+                    $q->select('id', 'user_id', 'content_id', 'accepted_at')
+                        ->orderByDesc('accepted_at')
+                        ->orderByDesc('id');
+                },
+                'contentProgress' => function ($q) {
+                    $q->select('id', 'user_id', 'content_id', 'status', 'completed_at')
+                        ->where('status', 'completed')
+                        ->whereNotNull('completed_at');
+                },
+            ])
+            ->get()
+            ->sum(fn (User $employee) => $this->resolveValidEvidences($employee)->count());
+
         $stats = [
             'total_employees' => (clone $baseQuery)->count(),
-            'completed' => (clone $baseQuery)->where('induction_status', 'completed')->count(),
-            'pending' => (clone $baseQuery)->where('induction_status', 'pending')->count(),
-            'total_evidences' => UserInductionEvidence::query()
+            'completed_contents' => UserContentProgress::query()
+                ->where('status', 'completed')
+                ->whereNotNull('completed_at')
                 ->whereHas('user', function ($q) use ($isDeveloper) {
                     $q->where('active', 1)
-                        ->whereHas('contentProgress', function ($p) {
-                            $p->where('status', 'completed')->whereNotNull('completed_at');
-                        });
+                        ->whereHas('inductionEvidences');
                     if (!$isDeveloper) {
                         $q->whereDoesntHave('roles', fn ($r) => $r->where('roles.slug', 'developer'));
                     }
                 })
                 ->count(),
+            'total_evidences' => $totalValidEvidences,
         ];
 
         $query = (clone $baseQuery)
             ->with([
                 'roles',
-                'latestInductionEvidence.content',
+                'inductionEvidences' => function ($q) {
+                    $q->with('content')
+                        ->orderByDesc('accepted_at')
+                        ->orderByDesc('id');
+                },
+                'contentProgress' => function ($q) {
+                    $q->where('status', 'completed')
+                        ->whereNotNull('completed_at');
+                },
             ])
             ->withCount([
-                'inductionEvidences',
                 'contentProgress as completed_contents_count' => function ($q) {
-                    $q->where('status', 'completed');
+                    $q->where('status', 'completed')->whereNotNull('completed_at');
                 },
             ])
             ->withMax('inductionEvidences as last_accepted_at', 'accepted_at');
@@ -84,10 +108,6 @@ class InductionAuditController extends Controller
                 $q->where('users.name', 'like', "%{$term}%")
                     ->orWhere('users.email', 'like', "%{$term}%");
             });
-        }
-
-        if (in_array($filters['status'], ['completed', 'pending'], true)) {
-            $query->where('users.induction_status', $filters['status']);
         }
 
         $dateFrom = $this->parseDate($filters['date_from']);
@@ -105,11 +125,16 @@ class InductionAuditController extends Controller
         }
 
         $employees = $query
-            ->orderByRaw("CASE WHEN users.induction_status = 'completed' THEN 0 ELSE 1 END")
             ->orderByDesc('last_accepted_at')
             ->orderBy('users.name')
             ->paginate(15)
             ->withQueryString();
+
+        $employees->getCollection()->each(function (User $employee) {
+            $validEvidences = $this->resolveValidEvidences($employee);
+            $employee->setRelation('latestValidEvidence', $validEvidences->first());
+            $employee->setAttribute('valid_evidences_count', $validEvidences->count());
+        });
 
         return view('backoffice.induction.audit', compact('employees', 'stats', 'filters', 'isDeveloper'));
     }
@@ -133,7 +158,9 @@ class InductionAuditController extends Controller
                     ->orderByDesc('id');
             },
             'contentProgress' => function ($q) {
-                $q->with('content.subcategory.category')
+                $q->where('status', 'completed')
+                    ->whereNotNull('completed_at')
+                    ->with('content.subcategory.category')
                     ->orderByDesc('completed_at')
                     ->orderByDesc('updated_at');
             },
@@ -143,12 +170,17 @@ class InductionAuditController extends Controller
             ? $user->roles
             : $user->roles->where('slug', '!=', 'developer');
 
-        $evidences = $user->inductionEvidences->map(function (UserInductionEvidence $evidence) {
+        $validEvidences = $this->resolveValidEvidences($user);
+        $specificCoveredContentIds = $validEvidences
+            ->whereNotNull('content_id')
+            ->pluck('content_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        $evidences = $validEvidences->map(function (UserInductionEvidence $evidence) use ($user, $specificCoveredContentIds) {
             return [
                 'id' => $evidence->id,
-                'scope_label' => $evidence->content
-                    ? 'Confirmación de contenido: ' . $evidence->content->title
-                    : 'Certificación general de inducción obligatoria',
+                'scope_label' => $this->resolveEvidenceScopeLabel($evidence, $user->contentProgress, $specificCoveredContentIds),
                 'accepted_at_label' => $evidence->accepted_at
                     ? $evidence->accepted_at->format('d/m/Y H:i:s')
                     : 'Sin fecha',
@@ -174,10 +206,8 @@ class InductionAuditController extends Controller
                 'is_mandatory' => (bool) ($content?->is_mandatory ?? false),
                 'view_time_seconds' => $seconds,
                 'view_time_label' => $this->formatSeconds($seconds),
-                'status' => $item->status,
-                'completed_at_label' => $item->completed_at
-                    ? $item->completed_at->format('d/m/Y H:i:s')
-                    : 'Pendiente',
+                'status' => 'completed',
+                'completed_at_label' => $item->completed_at->format('d/m/Y H:i:s'),
             ];
         })->values();
 
@@ -186,7 +216,8 @@ class InductionAuditController extends Controller
                 'id' => $user->id,
                 'name' => ucwords(mb_strtolower($user->name)),
                 'email' => $user->email,
-                'induction_status' => $user->induction_status,
+                'status' => 'completed',
+                'completed_contents_count' => $progress->count(),
                 'roles' => $visibleRoles->pluck('name')->values()->all(),
             ],
             'evidences' => $evidences,
@@ -229,6 +260,104 @@ class InductionAuditController extends Controller
             'X-Content-Type-Options' => 'nosniff',
             'X-Frame-Options' => 'DENY',
         ]);
+    }
+
+    /**
+     * Devuelve únicamente la evidencia vigente más reciente por cada documento completado
+     * (y como máximo una certificación general si algún contenido completado no tiene evidencia propia).
+     */
+    private function resolveValidEvidences(User $user): Collection
+    {
+        $completedContentIds = $user->contentProgress
+            ->filter(fn (UserContentProgress $item) => $item->status === 'completed' && $item->completed_at !== null)
+            ->pluck('content_id')
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+
+        if (empty($completedContentIds)) {
+            return collect();
+        }
+
+        $orderedEvidences = $user->inductionEvidences
+            ->sortByDesc(fn (UserInductionEvidence $ev) => sprintf(
+                '%015d-%010d',
+                $ev->accepted_at ? $ev->accepted_at->getTimestamp() : 0,
+                (int) $ev->id
+            ))
+            ->values();
+
+        $specificEvidences = $orderedEvidences
+            ->filter(fn (UserInductionEvidence $ev) => $ev->content_id !== null && in_array((int) $ev->content_id, $completedContentIds, true))
+            ->unique(fn (UserInductionEvidence $ev) => (int) $ev->content_id)
+            ->values();
+
+        $coveredContentIds = $specificEvidences
+            ->pluck('content_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        $valid = $specificEvidences;
+
+        if (!empty(array_diff($completedContentIds, $coveredContentIds))) {
+            $generalEvidence = $orderedEvidences->first(fn (UserInductionEvidence $ev) => $ev->content_id === null);
+            if ($generalEvidence !== null) {
+                $valid = $valid->push($generalEvidence);
+            }
+        }
+
+        return $valid
+            ->sortByDesc(fn (UserInductionEvidence $ev) => sprintf(
+                '%015d-%010d',
+                $ev->accepted_at ? $ev->accepted_at->getTimestamp() : 0,
+                (int) $ev->id
+            ))
+            ->values();
+    }
+
+    /**
+     * Resuelve la etiqueta de contenido para cada evidencia, incluyendo certificaciones
+     * originadas desde /induction (content_id = null).
+     */
+    private function resolveEvidenceScopeLabel(
+        UserInductionEvidence $evidence,
+        Collection $completedProgress,
+        array $specificCoveredContentIds
+    ): string {
+        if ($evidence->content) {
+            return 'Confirmación de contenido: ' . $evidence->content->title;
+        }
+
+        $uncoveredProgress = $completedProgress
+            ->filter(fn (UserContentProgress $item) => $item->content !== null && !in_array((int) $item->content_id, $specificCoveredContentIds, true));
+
+        $titles = $uncoveredProgress
+            ->filter(fn (UserContentProgress $item) => (bool) $item->content->is_mandatory)
+            ->map(fn (UserContentProgress $item) => $item->content->title)
+            ->unique()
+            ->values();
+
+        if ($titles->isEmpty()) {
+            $titles = $uncoveredProgress
+                ->map(fn (UserContentProgress $item) => $item->content->title)
+                ->unique()
+                ->values();
+        }
+
+        if ($titles->isEmpty()) {
+            $titles = $completedProgress
+                ->filter(fn (UserContentProgress $item) => $item->content !== null)
+                ->map(fn (UserContentProgress $item) => $item->content->title)
+                ->unique()
+                ->values();
+        }
+
+        if ($titles->isNotEmpty()) {
+            return 'Confirmación de contenido: ' . $titles->implode(', ');
+        }
+
+        return 'Confirmación de contenido';
     }
 
     private function parseDate(string $value): ?Carbon

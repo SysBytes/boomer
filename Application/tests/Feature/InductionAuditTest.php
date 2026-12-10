@@ -134,7 +134,7 @@ class InductionAuditTest extends TestCase
         $this->actingAs($f['admin'])
             ->get($indexUrl)
             ->assertOk()
-            ->assertSee('Auditoría Gerencial de Inducción')
+            ->assertSee('Auditoría Gerencial de Contenidos')
             ->assertSee('Auditoría de Inducción')
             ->assertDontSee('Solo lectura · Registros inmutables')
             ->assertDontSee($f['pendingEmp']->email)
@@ -162,18 +162,23 @@ class InductionAuditTest extends TestCase
             ->assertOk();
     }
 
-    public function test_audit_filters_by_search_status_and_date_range(): void
+    public function test_audit_filters_by_search_and_date_range_and_only_shows_completed_contents(): void
     {
         $f = $this->createAuditFixture();
 
-        // Usuario pendiente SIN contenidos validados no debe aparecer en auditoría
+        // Usuario pendiente SIN contenidos validados no debe aparecer en auditoría, ni debe existir filtro o indicador de Pendiente
         $this->actingAs($f['admin'])
             ->get(route('induction.audit.index', ['search' => $f['suffix']]))
             ->assertOk()
             ->assertSee($f['completedEmp']->email)
+            ->assertSee('Contenidos vistos')
+            ->assertDontSee('name="status"', false)
+            ->assertDontSee('Inducción pendiente')
+            ->assertDontSee('Pendiente<', false)
+            ->assertDontSee('badge bg-warning', false)
             ->assertDontSee($f['pendingEmp']->email);
 
-        // Usuario con evidencia registrada (ej. validó un contenido) pero induction_status = pending sí aparece al filtrar por pending
+        // Usuario con contenido completado y evidencia registrada aparece como Completado aunque users.induction_status sea 'pending'
         $validatedPendingEmp = User::factory()->create([
             'active' => 1,
             'name' => 'Sofia Validada ' . $f['suffix'],
@@ -197,6 +202,17 @@ class InductionAuditTest extends TestCase
             'completed_at' => now()->setDate(2026, 11, 21)->setTime(11, 0, 0),
         ]);
 
+        // Ambos usuarios con contenido completado aparecen sin estado Pendiente
+        $this->actingAs($f['admin'])
+            ->get(route('induction.audit.index', ['search' => $f['suffix']]))
+            ->assertOk()
+            ->assertSee($f['completedEmp']->email)
+            ->assertSee($validatedPendingEmp->email)
+            ->assertSee('Completado')
+            ->assertDontSee('Pendiente<', false)
+            ->assertDontSee('badge bg-warning', false)
+            ->assertDontSee($f['pendingEmp']->email);
+
         // Búsqueda por nombre/correo
         $this->actingAs($f['admin'])
             ->get(route('induction.audit.index', ['search' => $f['completedEmp']->email]))
@@ -204,19 +220,10 @@ class InductionAuditTest extends TestCase
             ->assertSee($f['completedEmp']->email)
             ->assertDontSee($validatedPendingEmp->email);
 
-        // Filtro por estado: pending (solo muestra usuarios que ya validaron algún contenido)
-        $this->actingAs($f['admin'])
-            ->get(route('induction.audit.index', ['search' => $f['suffix'], 'status' => 'pending']))
-            ->assertOk()
-            ->assertSee($validatedPendingEmp->email)
-            ->assertDontSee($f['pendingEmp']->email)
-            ->assertDontSee($f['completedEmp']->email);
-
-        // Filtro por estado: completed + rango de fechas coincidente (2026-11-20)
+        // Rango de fechas coincidente (2026-11-20)
         $this->actingAs($f['admin'])
             ->get(route('induction.audit.index', [
                 'search' => $f['suffix'],
-                'status' => 'completed',
                 'date_from' => '2026-11-19',
                 'date_to' => '2026-11-20',
             ]))
@@ -239,18 +246,53 @@ class InductionAuditTest extends TestCase
     public function test_audit_show_returns_evidences_and_progress_and_routes_are_strictly_immutable(): void
     {
         $f = $this->createAuditFixture();
+
+        // Evidencia histórica duplicada para el mismo documento (debe deduplicarse dejando solo la más reciente)
+        Storage::disk('local')->put('induction/evidences/laura_old_' . $f['suffix'] . '.jpg', str_repeat('JPGDATA', 10));
+        UserInductionEvidence::create([
+            'user_id' => $f['completedEmp']->id,
+            'content_id' => $f['content']->id,
+            'evidence_photo_path' => 'induction/evidences/laura_old_' . $f['suffix'] . '.jpg',
+            'signature_path' => null,
+            'ip_address' => '10.0.0.1',
+            'accepted_at' => now()->setDate(2026, 11, 18)->setTime(8, 0, 0),
+        ]);
+
+        // Segundo contenido aún en estado pending (no debe aparecer en el detalle)
+        $pendingContent = CorporateContent::create([
+            'subcategory_id' => $f['content']->subcategory_id,
+            'title' => 'Manual Pendiente ' . $f['suffix'],
+            'type' => 'pdf',
+            'file_path' => 'induction/pdf/manual-pending.pdf',
+            'required_time_seconds' => 30,
+            'is_mandatory' => false,
+            'is_active' => true,
+        ]);
+        UserContentProgress::create([
+            'user_id' => $f['completedEmp']->id,
+            'content_id' => $pendingContent->id,
+            'view_time_seconds' => 10,
+            'status' => 'pending',
+            'completed_at' => null,
+        ]);
+
         $showUrl = route('induction.audit.show', $f['completedEmp']->id);
 
         $this->actingAs($f['admin'])
             ->getJson($showUrl)
             ->assertOk()
             ->assertJsonPath('employee.email', $f['completedEmp']->email)
-            ->assertJsonPath('employee.induction_status', 'completed')
+            ->assertJsonPath('employee.status', 'completed')
+            ->assertJsonPath('employee.completed_contents_count', 1)
+            ->assertJsonCount(1, 'evidences')
+            ->assertJsonPath('evidences.0.scope_label', 'Confirmación de contenido: ' . $f['content']->title)
             ->assertJsonPath('evidences.0.ip_address', '190.10.20.30')
             ->assertJsonPath('evidences.0.accepted_at_label', '20/11/2026 09:15:00')
             ->assertJsonPath('evidences.0.photo_url', route('induction.audit.evidence_file', [$f['evidence']->id, 'photo']))
             ->assertJsonPath('evidences.0.signature_url', route('induction.audit.evidence_file', [$f['evidence']->id, 'signature']))
+            ->assertJsonCount(1, 'progress')
             ->assertJsonPath('progress.0.title', $f['content']->title)
+            ->assertJsonPath('progress.0.status', 'completed')
             ->assertJsonPath('progress.0.view_time_seconds', 65)
             ->assertJsonPath('progress.0.view_time_label', '01:05 (65s)');
 
@@ -258,5 +300,78 @@ class InductionAuditTest extends TestCase
         $this->actingAs($f['admin'])->delete($showUrl)->assertStatus(405);
         $this->actingAs($f['admin'])->put($showUrl)->assertStatus(405);
         $this->actingAs($f['admin'])->post($showUrl)->assertStatus(405);
+
+        // Escenario mixto: 1 contenido opcional con evidencia específica + 1 obligatorio certificado en /induction (content_id = null)
+        $mixedEmp = User::factory()->create([
+            'active' => 1,
+            'name' => 'Carlos Mixto ' . $f['suffix'],
+            'email' => 'carlos.mixto.' . $f['suffix'] . '@boomer.test',
+            'induction_status' => 'completed',
+        ]);
+
+        $optionalContent = CorporateContent::create([
+            'subcategory_id' => $f['content']->subcategory_id,
+            'title' => 'Video de prueba',
+            'type' => 'video',
+            'url' => 'https://vimeo.com/999888',
+            'required_time_seconds' => 15,
+            'is_mandatory' => false,
+            'is_active' => true,
+        ]);
+
+        $mandatoryContent = CorporateContent::create([
+            'subcategory_id' => $f['content']->subcategory_id,
+            'title' => 'Descripción del Cargo',
+            'type' => 'pdf',
+            'file_path' => 'induction/pdf/desc-cargo.pdf',
+            'required_time_seconds' => 0,
+            'is_mandatory' => true,
+            'is_active' => true,
+        ]);
+
+        UserContentProgress::create([
+            'user_id' => $mixedEmp->id,
+            'content_id' => $optionalContent->id,
+            'view_time_seconds' => 15,
+            'status' => 'completed',
+            'completed_at' => now()->setDate(2026, 11, 22)->setTime(10, 0, 0),
+        ]);
+        UserContentProgress::create([
+            'user_id' => $mixedEmp->id,
+            'content_id' => $mandatoryContent->id,
+            'view_time_seconds' => 0,
+            'status' => 'completed',
+            'completed_at' => now()->setDate(2026, 11, 22)->setTime(10, 5, 0),
+        ]);
+
+        Storage::disk('local')->put('induction/evidences/mixed_opt_' . $f['suffix'] . '.jpg', str_repeat('JPG', 10));
+        Storage::disk('local')->put('induction/evidences/mixed_mand_' . $f['suffix'] . '.jpg', str_repeat('JPG', 10));
+
+        UserInductionEvidence::create([
+            'user_id' => $mixedEmp->id,
+            'content_id' => $optionalContent->id,
+            'evidence_photo_path' => 'induction/evidences/mixed_opt_' . $f['suffix'] . '.jpg',
+            'signature_path' => null,
+            'ip_address' => '190.10.20.40',
+            'accepted_at' => now()->setDate(2026, 11, 22)->setTime(10, 1, 0),
+        ]);
+        UserInductionEvidence::create([
+            'user_id' => $mixedEmp->id,
+            'content_id' => null,
+            'evidence_photo_path' => 'induction/evidences/mixed_mand_' . $f['suffix'] . '.jpg',
+            'signature_path' => null,
+            'ip_address' => '190.10.20.41',
+            'accepted_at' => now()->setDate(2026, 11, 22)->setTime(10, 6, 0),
+        ]);
+
+        $mixedRes = $this->actingAs($f['admin'])
+            ->getJson(route('induction.audit.show', $mixedEmp->id))
+            ->assertOk()
+            ->assertJsonCount(2, 'evidences')
+            ->assertDontSee('Certificación general de inducción obligatoria');
+
+        $labels = collect($mixedRes->json('evidences'))->pluck('scope_label')->all();
+        $this->assertContains('Confirmación de contenido: Video de prueba', $labels);
+        $this->assertContains('Confirmación de contenido: Descripción del Cargo', $labels);
     }
 }

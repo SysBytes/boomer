@@ -64,6 +64,20 @@ class InductionEvidenceService
 
         Storage::disk('local')->put($signaturePath, $decodedSignature['binary']);
 
+        // Mantener una única evidencia vigente por usuario y ámbito (contenido o certificación general)
+        $previousQuery = UserInductionEvidence::where('user_id', $user->id);
+        if ($content !== null) {
+            $previousQuery->where('content_id', $content->id);
+        } else {
+            $previousQuery->whereNull('content_id');
+        }
+
+        foreach ($previousQuery->get() as $previousEvidence) {
+            $this->deleteStoredFile($previousEvidence->evidence_photo_path);
+            $this->deleteStoredFile($previousEvidence->signature_path);
+            $previousEvidence->delete();
+        }
+
         return UserInductionEvidence::create([
             'user_id' => $user->id,
             'content_id' => $content?->id,
@@ -72,6 +86,19 @@ class InductionEvidenceService
             'ip_address' => $request->ip(),
             'accepted_at' => now(),
         ]);
+    }
+
+    private function deleteStoredFile(?string $path): void
+    {
+        if (!$path) {
+            return;
+        }
+
+        foreach (['local', 'public'] as $disk) {
+            if (Storage::disk($disk)->exists($path)) {
+                Storage::disk($disk)->delete($path);
+            }
+        }
     }
 
     /**

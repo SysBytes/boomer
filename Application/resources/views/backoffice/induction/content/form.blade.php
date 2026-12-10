@@ -8,6 +8,7 @@
     $targetType = old('target_type', $defaultTargetType);
 @endphp
 {{ csrf_field() }}
+<input type="hidden" name="_submission_token" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
 <fieldset>
     <div class="form-group">
         <div class="col-md-10 mb-3">
@@ -152,7 +153,7 @@
         <a class="btn btn-danger" href="{{ route('induction.contents.index') }}">
             <i class="fa-solid fa-angle-left"></i> Atrás
         </a>
-        <button type="submit" class="btn btn-primary">
+        <button type="submit" class="btn btn-primary" id="content_submit_btn">
             <i class="fa-solid fa-floppy-disk"></i> Guardar
         </button>
     </div>
@@ -212,6 +213,40 @@
             targetTypeRoles.addEventListener('change', refreshTarget);
             targetTypeUser.addEventListener('change', refreshTarget);
             refreshTarget();
+        }
+
+        // Prevención de doble envío en el botón Guardar
+        const submitBtn = document.getElementById('content_submit_btn');
+        const contentForm = submitBtn ? submitBtn.closest('form') : null;
+        if (submitBtn && contentForm) {
+            let isSubmitting = false;
+            const originalBtnHtml = submitBtn.innerHTML;
+
+            contentForm.addEventListener('submit', function (event) {
+                if (isSubmitting) {
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    return;
+                }
+
+                if (typeof contentForm.checkValidity === 'function' && !contentForm.checkValidity()) {
+                    return;
+                }
+
+                isSubmitting = true;
+                submitBtn.disabled = true;
+                submitBtn.setAttribute('aria-busy', 'true');
+                submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-1"></i> Guardando...';
+            });
+
+            window.addEventListener('pageshow', function (event) {
+                if (event.persisted) {
+                    isSubmitting = false;
+                    submitBtn.disabled = false;
+                    submitBtn.removeAttribute('aria-busy');
+                    submitBtn.innerHTML = originalBtnHtml;
+                }
+            });
         }
     });
 </script>

@@ -17,7 +17,7 @@
 
 @section('content')
 <div class="content">
-    <h2 class="content-heading">Inducción - Categorías</h2>
+    <h2 class="content-heading">Documentación - Categorías</h2>
 
     @include('backoffice.induction._alerts')
 
@@ -42,24 +42,23 @@
                 </thead>
                 <tbody>
                     @foreach ($categories as $category)
-                    <tr>
-                        <td>{{ $category->name }}</td>
-                        <td>{{ $category->description }}</td>
-                        <td class="text-center"><span class="badge bg-primary">{{ $category->subcategories_count }}</span></td>
-                        <td class="text-center">
-                            <a href="{{ route('induction.categories.edit', $category->id) }}" class="btn btn-sm btn-secondary" title="Editar">
-                                <i class="fas fa-edit"></i>
-                            </a>
-                            <form action="{{ route('induction.categories.destroy', $category->id) }}" method="POST" class="d-inline"
-                                  onsubmit="return confirm('¿Eliminar esta categoría?')">
-                                @csrf
-                                @method('DELETE')
-                                <button type="submit" class="btn btn-sm btn-danger" title="Eliminar">
-                                    <i class="fas fa-trash"></i>
-                                </button>
-                            </form>
-                        </td>
-                    </tr>
+                        <tr>
+                            <td>{{ $category->name }}</td>
+                            <td>{{ $category->description }}</td>
+                            <td class="text-center"><span class="badge bg-primary">{{ $category->subcategories_count }}</span></td>
+                            <td class="text-center">
+                                <a href="{{ route('induction.categories.edit', $category->id) }}" class="btn btn-sm btn-secondary" title="Editar">
+                                    <i class="fas fa-edit"></i>
+                                </a>
+                                <form action="{{ route('induction.categories.destroy', $category->id) }}" method="POST" class="d-inline" onsubmit="return confirm('¿Eliminar esta categoría?')">
+                                    @csrf
+                                    @method('DELETE')
+                                    <button type="submit" class="btn btn-sm btn-danger" title="Eliminar">
+                                        <i class="fas fa-trash"></i>
+                                    </button>
+                                </form>
+                            </td>
+                        </tr>
                     @endforeach
                 </tbody>
             </table>
@@ -67,4 +66,3 @@
     </div>
 </div>
 @stop
-

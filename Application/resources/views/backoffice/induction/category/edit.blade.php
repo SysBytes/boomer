@@ -2,7 +2,7 @@
 
 @section('content')
 <div class="content">
-    <h2 class="content-heading">Inducción - Categorías</h2>
+    <h2 class="content-heading">Documentación - Categorías</h2>
 
     @include('backoffice.induction._alerts')
 
@@ -23,4 +23,3 @@
     </div>
 </div>
 @stop
-

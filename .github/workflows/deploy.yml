@@ -1,0 +1,82 @@
+name: Deploy a Producción vía FTP
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ftp-deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Desplegar en /public_html/
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Verificar credenciales FTP configuradas
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          if [ -z "$FTP_SERVER" ] || [ -z "$FTP_USERNAME" ] || [ -z "$FTP_PASSWORD" ]; then
+            echo "::error::Faltan secrets obligatorios en GitHub (Settings -> Secrets and variables -> Actions): FTP_SERVER, FTP_USERNAME y FTP_PASSWORD."
+            exit 1
+          fi
+
+      - name: Subir cambios al servidor FTP
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          port: ${{ vars.FTP_PORT || '21' }}
+          protocol: ${{ vars.FTP_PROTOCOL || 'ftp' }}
+          server-dir: ${{ vars.FTP_SERVER_DIR || '/public_html/' }}
+          state-name: .ht-ftp-deploy-sync-state.json
+          timeout: 120000
+          exclude: |
+            **/.git*
+            **/.git*/**
+            .github/**
+            **/.DS_Store
+            **/Thumbs.db
+            .vscode/**
+            .idea/**
+            *.code-workspace
+            .htaccess
+            .user.ini
+            php.ini
+            .well-known/**
+            cgi-bin/**
+            **/error_log
+            storage
+            storage/**
+            *.sql
+            **/*.sql
+            *.md
+            **/*.md
+            flowchart-TD.txt
+            prompt-dfd.txt
+            Application/.env
+            Application/.env.*
+            Application/vendor/**
+            Application/node_modules/**
+            **/node_modules/**
+            Application/storage/**
+            Application/public/storage
+            Application/public/storage/**
+            Application/bootstrap/cache/*.php
+            Application/tests/**
+            Application/phpunit.xml
+            Application/.phpunit.result.cache
+            Application/.phpunit.cache/**
+            Application/.editorconfig

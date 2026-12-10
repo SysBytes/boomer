@@ -384,6 +384,137 @@ class ContentViewTrackingTest extends TestCase
             ->assertSee(route('dashboard.corporate-contents.verify', $optionalContent->id), false);
     }
 
+    public function test_reset_user_view_only_affects_target_user_and_target_content_preserving_others(): void
+    {
+        $f = $this->fixture();
+        $content1 = $f['content'];
+        $content2 = CorporateContent::create([
+            'subcategory_id' => $f['subcategory']->id,
+            'title' => 'Segundo Contenido Tracking',
+            'type' => 'video',
+            'url' => 'https://www.youtube.com/watch?v=9bZkp7q19f0',
+            'required_time_seconds' => 0,
+            'is_mandatory' => false,
+            'is_active' => true,
+        ]);
+        $content2->roles()->sync([$f['role']->id]);
+
+        $userA = $f['viewer'];
+        $userB = $f['pendingUser'];
+
+        foreach ([$userA, $userB] as $u) {
+            foreach ([$content1, $content2] as $c) {
+                $this->verifyContentForUser($u, $c)->assertRedirect(route('dashboard.corporate-contents.index'));
+            }
+        }
+
+        $evA1 = UserInductionEvidence::where('user_id', $userA->id)->where('content_id', $content1->id)->firstOrFail();
+        $evA2 = UserInductionEvidence::where('user_id', $userA->id)->where('content_id', $content2->id)->firstOrFail();
+        $evB1 = UserInductionEvidence::where('user_id', $userB->id)->where('content_id', $content1->id)->firstOrFail();
+        $evB2 = UserInductionEvidence::where('user_id', $userB->id)->where('content_id', $content2->id)->firstOrFail();
+
+        // Restablecer únicamente ($content1, $userA)
+        $this->actingAs($f['admin'])
+            ->delete(route('induction.contents.viewers.reset', [$content1->id, $userA->id]))
+            ->assertRedirect(route('induction.contents.viewers', $content1->id))
+            ->assertSessionHas('success');
+
+        // 1) ($content1, $userA): progreso, evidencia y archivos físicos eliminados
+        $this->assertSame(0, UserContentProgress::where('content_id', $content1->id)->where('user_id', $userA->id)->count());
+        $this->assertSame(0, UserInductionEvidence::where('content_id', $content1->id)->where('user_id', $userA->id)->count());
+        $this->assertFalse(Storage::disk('local')->exists($evA1->evidence_photo_path));
+        $this->assertFalse(Storage::disk('local')->exists($evA1->signature_path));
+
+        // 2) ($content2, $userA): mismo usuario, otro contenido -> intacto
+        $this->assertSame(1, UserContentProgress::where('content_id', $content2->id)->where('user_id', $userA->id)->where('status', 'completed')->count());
+        $this->assertSame(1, UserInductionEvidence::where('content_id', $content2->id)->where('user_id', $userA->id)->count());
+        $this->assertTrue(Storage::disk('local')->exists($evA2->evidence_photo_path));
+        $this->assertTrue(Storage::disk('local')->exists($evA2->signature_path));
+
+        // 3) ($content1, $userB): otro usuario, mismo contenido -> intacto
+        $this->assertSame(1, UserContentProgress::where('content_id', $content1->id)->where('user_id', $userB->id)->where('status', 'completed')->count());
+        $this->assertSame(1, UserInductionEvidence::where('content_id', $content1->id)->where('user_id', $userB->id)->count());
+        $this->assertTrue(Storage::disk('local')->exists($evB1->evidence_photo_path));
+        $this->assertTrue(Storage::disk('local')->exists($evB1->signature_path));
+
+        // 4) ($content2, $userB): otro usuario, otro contenido -> intacto
+        $this->assertSame(1, UserContentProgress::where('content_id', $content2->id)->where('user_id', $userB->id)->where('status', 'completed')->count());
+        $this->assertSame(1, UserInductionEvidence::where('content_id', $content2->id)->where('user_id', $userB->id)->count());
+        $this->assertTrue(Storage::disk('local')->exists($evB2->evidence_photo_path));
+        $this->assertTrue(Storage::disk('local')->exists($evB2->signature_path));
+
+        // 5) Dos contenidos obligatorios compartiendo certificación general (content_id = null) para $userC
+        $mandatoryRole = Role::create(['slug' => 'mand-shared-' . bin2hex(random_bytes(3)), 'name' => 'Mand Shared']);
+        $mandatory1 = CorporateContent::create([
+            'subcategory_id' => $f['subcategory']->id,
+            'title' => 'Obligatorio Compartido 1',
+            'type' => 'video',
+            'url' => 'https://vimeo.com/111111',
+            'required_time_seconds' => 0,
+            'is_mandatory' => true,
+            'is_active' => true,
+        ]);
+        $mandatory2 = CorporateContent::create([
+            'subcategory_id' => $f['subcategory']->id,
+            'title' => 'Obligatorio Compartido 2',
+            'type' => 'video',
+            'url' => 'https://vimeo.com/222222',
+            'required_time_seconds' => 0,
+            'is_mandatory' => true,
+            'is_active' => true,
+        ]);
+        $mandatory1->roles()->sync([$mandatoryRole->id]);
+        $mandatory2->roles()->sync([$mandatoryRole->id]);
+
+        $userC = User::factory()->create(['active' => 1, 'induction_status' => 'completed']);
+        $userC->roles()->attach($mandatoryRole->id);
+
+        foreach ([$mandatory1, $mandatory2] as $mc) {
+            UserContentProgress::create([
+                'user_id' => $userC->id,
+                'content_id' => $mc->id,
+                'view_time_seconds' => 10,
+                'status' => 'completed',
+                'completed_at' => now(),
+            ]);
+        }
+
+        $sharedPhoto = 'induction/evidences/shared_' . bin2hex(random_bytes(3)) . '.jpg';
+        $sharedSign = 'induction/signatures/shared_' . bin2hex(random_bytes(3)) . '.png';
+        Storage::disk('local')->put($sharedPhoto, str_repeat('JPG', 20));
+        Storage::disk('local')->put($sharedSign, str_repeat('PNG', 20));
+
+        UserInductionEvidence::create([
+            'user_id' => $userC->id,
+            'content_id' => null,
+            'evidence_photo_path' => $sharedPhoto,
+            'signature_path' => $sharedSign,
+            'ip_address' => '127.0.0.1',
+            'accepted_at' => now(),
+        ]);
+
+        // Restablecer solo $mandatory1 -> $mandatory2 sigue completado, así que la evidencia general se conserva
+        $this->actingAs($f['admin'])
+            ->delete(route('induction.contents.viewers.reset', [$mandatory1->id, $userC->id]))
+            ->assertRedirect(route('induction.contents.viewers', $mandatory1->id));
+
+        $this->assertSame(0, UserContentProgress::where('content_id', $mandatory1->id)->where('user_id', $userC->id)->count());
+        $this->assertSame(1, UserContentProgress::where('content_id', $mandatory2->id)->where('user_id', $userC->id)->count());
+        $this->assertSame(1, UserInductionEvidence::where('user_id', $userC->id)->whereNull('content_id')->count());
+        $this->assertTrue(Storage::disk('local')->exists($sharedPhoto));
+        $this->assertTrue(Storage::disk('local')->exists($sharedSign));
+
+        // Restablecer también $mandatory2 -> ya no depende ningún otro contenido obligatorio, se elimina la evidencia general y sus archivos
+        $this->actingAs($f['admin'])
+            ->delete(route('induction.contents.viewers.reset', [$mandatory2->id, $userC->id]))
+            ->assertRedirect(route('induction.contents.viewers', $mandatory2->id));
+
+        $this->assertSame(0, UserContentProgress::where('content_id', $mandatory2->id)->where('user_id', $userC->id)->count());
+        $this->assertSame(0, UserInductionEvidence::where('user_id', $userC->id)->whereNull('content_id')->count());
+        $this->assertFalse(Storage::disk('local')->exists($sharedPhoto));
+        $this->assertFalse(Storage::disk('local')->exists($sharedSign));
+    }
+
     public function test_backoffice_viewers_shows_reading_confirmation_detail_and_serves_private_evidence_files(): void
     {
         $f = $this->fixture();

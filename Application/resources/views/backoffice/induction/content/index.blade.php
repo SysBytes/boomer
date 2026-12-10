@@ -17,7 +17,7 @@
 
 @section('content')
 <div class="content">
-    <h2 class="content-heading">Inducción - Contenidos</h2>
+    <h2 class="content-heading">Documentación - Contenidos</h2>
 
     @include('backoffice.induction._alerts')
 
@@ -34,16 +34,16 @@
             <table class="table table-bordered table-striped table-vcenter js-dataTable-responsive">
                 <thead>
                     <tr>
-                        <th>Título</th>
-                        <th>Categoría / Subcategoría</th>
-                        <th class="text-center">Tipo</th>
-                        <th class="text-center">Origen</th>
-                        <th>Destinatario</th>
-                        <th class="text-center">Tiempo (seg)</th>
-                        <th class="text-center">Visualización</th>
-                        <th class="text-center">Obligatorio</th>
-                        <th class="text-center">Estatus</th>
-                        <th class="text-center" style="width: 14%;"> - </th>
+                        <th data-priority="1">Título</th>
+                        <th data-priority="6">Categoría / Subcategoría</th>
+                        <th class="text-center" data-priority="5">Tipo</th>
+                        <th class="text-center" data-priority="10">Origen</th>
+                        <th data-priority="7">Destinatario</th>
+                        <th class="text-center" data-priority="9">Tiempo (seg)</th>
+                        <th class="text-center" data-priority="4">Visualización</th>
+                        <th class="text-center" data-priority="8">Obligatorio</th>
+                        <th class="text-center" data-priority="3">Estatus</th>
+                        <th class="text-center text-nowrap" data-priority="2"> - </th>
                     </tr>
                 </thead>
                 <tbody>
@@ -51,7 +51,7 @@
                         <tr>
                             <td>{{ $content->title }}</td>
                             <td>{{ $content->subcategory->category->name ?? 'N/A' }} / {{ $content->subcategory->name ?? 'N/A' }}</td>
-                            <td class="text-center">
+                            <td class="text-center text-nowrap">
                                 @if($content->type === 'pdf')
                                     <span class="badge bg-danger"><i class="fa fa-file-pdf"></i> PDF</span>
                                     @if($content->has_watermark)
@@ -79,16 +79,18 @@
                                             ? $content->roles
                                             : $content->roles->where('slug', '!=', 'developer');
                                     @endphp
-                                    @forelse($visibleRoles as $role)
-                                        <span class="badge bg-secondary me-1">{{ $role->name }}</span>
-                                    @empty
-                                        <span class="text-muted">Todos los roles</span>
-                                    @endforelse
+                                    <div class="d-flex flex-wrap gap-1" style="max-width: 220px;">
+                                        @forelse($visibleRoles as $role)
+                                            <span class="badge bg-secondary">{{ $role->name }}</span>
+                                        @empty
+                                            <span class="text-muted">Todos los roles</span>
+                                        @endforelse
+                                    </div>
                                 @endif
                             </td>
                             <td class="text-center">{{ $content->required_time_seconds }}</td>
                             <td class="text-center" data-order="{{ $content->viewed_count }}">
-                                <a href="{{ route('induction.contents.viewers', $content->id) }}" class="text-decoration-none" title="Ver detalle de visualización">
+                                <a href="{{ route('induction.contents.viewers', $content->id) }}" class="text-decoration-none d-inline-flex flex-column align-items-center gap-1" title="Ver detalle de visualización">
                                     <span class="badge bg-success">{{ $content->viewed_count }} vistos</span>
                                     <span class="badge bg-warning text-dark">{{ max($content->recipients_count - $content->viewed_count, 0) }} pendientes</span>
                                 </a>
@@ -107,7 +109,7 @@
                                     <span class="badge bg-danger">INACTIVO</span>
                                 @endif
                             </td>
-                            <td class="text-center">
+                            <td class="text-center text-nowrap">
                                 <a href="{{ route('induction.contents.edit', $content->id) }}" class="btn btn-sm btn-secondary" title="Editar">
                                     <i class="fas fa-edit"></i>
                                 </a>

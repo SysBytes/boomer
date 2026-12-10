@@ -9,6 +9,8 @@ use App\Models\User;
 use App\Models\UserContentProgress;
 use App\Models\UserInductionEvidence;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 class CorporateContentController extends Controller
@@ -157,51 +159,123 @@ class CorporateContentController extends Controller
             abort(403, 'No autorizado.');
         }
 
-        $deleted = UserContentProgress::where('content_id', $content->id)
-            ->where('user_id', $user->id)
-            ->delete();
+        $contentId = (int) $content->getKey();
+        $userId = (int) $user->getKey();
+        if ($contentId <= 0 || $userId <= 0) {
+            abort(404);
+        }
 
-        if ($deleted === 0) {
+        $result = DB::transaction(function () use ($content, $user, $contentId, $userId) {
+            $deletedProgress = UserContentProgress::where('content_id', $contentId)
+                ->where('user_id', $userId)
+                ->delete();
+
+            // Evidencias específicas únicamente de este usuario y este contenido
+            $evidencesToDelete = UserInductionEvidence::query()
+                ->where('user_id', $userId)
+                ->where('content_id', $contentId)
+                ->get();
+
+            // Si es obligatorio, solo eliminar la certificación general (content_id = null) si ningún otro
+            // contenido obligatorio aún completado del mismo usuario depende de ella.
+            if ($content->is_mandatory) {
+                $specificCoveredContentIds = UserInductionEvidence::query()
+                    ->where('user_id', $userId)
+                    ->whereNotNull('content_id')
+                    ->pluck('content_id')
+                    ->map(fn ($id) => (int) $id)
+                    ->all();
+
+                $otherMandatoryDependsOnGeneral = UserContentProgress::query()
+                    ->where('user_id', $userId)
+                    ->where('content_id', '!=', $contentId)
+                    ->where('status', 'completed')
+                    ->whereNotNull('completed_at')
+                    ->when(!empty($specificCoveredContentIds), function ($q) use ($specificCoveredContentIds) {
+                        $q->whereNotIn('content_id', $specificCoveredContentIds);
+                    })
+                    ->whereHas('content', function ($q) {
+                        $q->where('is_mandatory', true);
+                    })
+                    ->exists();
+
+                if (!$otherMandatoryDependsOnGeneral) {
+                    $generalEvidences = UserInductionEvidence::query()
+                        ->where('user_id', $userId)
+                        ->whereNull('content_id')
+                        ->get();
+                    $evidencesToDelete = $evidencesToDelete->concat($generalEvidences);
+                }
+            }
+
+            if ($deletedProgress === 0 && $evidencesToDelete->isEmpty()) {
+                return [
+                    'found' => false,
+                    'pathsToCheck' => [],
+                    'reopenedInduction' => false,
+                ];
+            }
+
+            $pathsToCheck = $evidencesToDelete
+                ->flatMap(fn (UserInductionEvidence $evidence) => [$evidence->evidence_photo_path, $evidence->signature_path])
+                ->filter(fn ($path) => is_string($path) && $path !== '')
+                ->unique()
+                ->values()
+                ->all();
+
+            $evidenceIds = $evidencesToDelete->pluck('id')->all();
+            if (!empty($evidenceIds)) {
+                UserInductionEvidence::query()
+                    ->where('user_id', $userId)
+                    ->whereIn('id', $evidenceIds)
+                    ->delete();
+            }
+
+            $reopenedInduction = false;
+            if (
+                $content->is_mandatory
+                && $content->is_active
+                && $user->induction_status === 'completed'
+                && !$user->hasAnyRole(['admin', 'developer'])
+                && CorporateContent::visibleTo($user)->whereKey($contentId)->exists()
+            ) {
+                $user->update(['induction_status' => 'pending']);
+                $reopenedInduction = true;
+            }
+
+            return [
+                'found' => true,
+                'pathsToCheck' => $pathsToCheck,
+                'reopenedInduction' => $reopenedInduction,
+            ];
+        });
+
+        if (!$result['found']) {
             return redirect()
-                ->route('induction.contents.viewers', $content->id)
+                ->route('induction.contents.viewers', $contentId)
                 ->with('error', 'No existe un registro de visualización para este usuario en este contenido.');
         }
 
-        // Eliminar evidencias asociadas (y sus archivos físicos de selfie y firma)
-        $evidencesQuery = UserInductionEvidence::where('user_id', $user->id)
-            ->where(function ($q) use ($content) {
-                $q->where('content_id', $content->id);
-                if ($content->is_mandatory) {
-                    $q->orWhereNull('content_id');
-                }
-            });
+        foreach ($result['pathsToCheck'] as $path) {
+            $stillReferenced = UserInductionEvidence::query()
+                ->where(function ($q) use ($path) {
+                    $q->where('evidence_photo_path', $path)
+                        ->orWhere('signature_path', $path);
+                })
+                ->exists();
 
-        $evidences = $evidencesQuery->get();
-        foreach ($evidences as $evidence) {
-            $this->deleteStoredFile($evidence->evidence_photo_path);
-            $this->deleteStoredFile($evidence->signature_path);
-            $evidence->delete();
-        }
-
-        $reopenedInduction = false;
-        if (
-            $content->is_mandatory
-            && $content->is_active
-            && $user->induction_status === 'completed'
-            && !$user->hasAnyRole(['admin', 'developer'])
-            && CorporateContent::visibleTo($user)->whereKey($content->id)->exists()
-        ) {
-            $user->update(['induction_status' => 'pending']);
-            $reopenedInduction = true;
+            if (!$stillReferenced) {
+                $this->deleteStoredFile($path);
+            }
         }
 
         $displayName = ucwords(mb_strtolower($user->name));
-        $message = $reopenedInduction
-            ? "Se eliminó la visualización y evidencia de {$displayName}; su inducción pasó nuevamente a estado pendiente para obligarlo a ver este contenido."
-            : "Se eliminó la visualización y evidencia de {$displayName}. El contenido volvió a estado pendiente para este usuario.";
+        $message = $result['reopenedInduction']
+            ? "Se eliminó la visualización y las evidencias (fotografía y firma) de \"{$content->title}\" para {$displayName}; su inducción pasó nuevamente a estado pendiente para obligarlo a ver este contenido."
+            : "Se eliminó la visualización y las evidencias (fotografía y firma) de \"{$content->title}\" para {$displayName}. El contenido volvió a estado pendiente para este usuario.";
 
         return redirect()
-            ->route('induction.contents.viewers', $content->id)
+            ->route('induction.contents.viewers', $contentId)
             ->with('success', $message);
     }
 
@@ -214,14 +288,31 @@ class CorporateContentController extends Controller
     {
         $data = $this->validated($request);
 
-        $payload = $this->buildPayload($request, $data);
+        $submissionToken = trim((string) $request->input('_submission_token', ''));
+        $lockKey = null;
 
-        $content = CorporateContent::create($payload);
+        if ($submissionToken !== '') {
+            $lockKey = 'induction_content_submit:' . auth()->id() . ':' . sha1($submissionToken);
+            if (!Cache::add($lockKey, true, now()->addMinutes(10))) {
+                return redirect()->route('induction.contents.index')->with('success', 'Contenido creado correctamente.');
+            }
+        }
 
-        if ($data['target_type'] === 'roles') {
-            $this->syncRoles($content, $data['roles']);
-        } else {
-            $content->roles()->sync([]);
+        try {
+            $payload = $this->buildPayload($request, $data);
+
+            $content = CorporateContent::create($payload);
+
+            if ($data['target_type'] === 'roles') {
+                $this->syncRoles($content, $data['roles']);
+            } else {
+                $content->roles()->sync([]);
+            }
+        } catch (\Throwable $e) {
+            if ($lockKey !== null) {
+                Cache::forget($lockKey);
+            }
+            throw $e;
         }
 
         return redirect()->route('induction.contents.index')->with('success', 'Contenido creado correctamente.');

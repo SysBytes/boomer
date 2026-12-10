@@ -427,4 +427,56 @@ class SecureCorporateContentViewerTest extends TestCase
 
         $this->assertFalse($pdfContent->fresh()->has_watermark);
     }
+
+    public function test_double_submit_with_same_submission_token_creates_content_only_once(): void
+    {
+        $fixture = $this->createContentFixture('local', 'pdf');
+        $adminRole = Role::firstOrCreate(['slug' => 'admin'], ['name' => 'Administrador']);
+        $admin = User::factory()->create(['active' => 1]);
+        $admin->roles()->attach($adminRole->id);
+
+        $this->actingAs($admin)
+            ->get(route('induction.contents.create'))
+            ->assertOk()
+            ->assertSee('name="_submission_token"', false)
+            ->assertSee('id="content_submit_btn"', false);
+
+        $token = 'submit-token-' . bin2hex(random_bytes(8));
+        $title = 'Contenido Único Anti Duplicado ' . bin2hex(random_bytes(4));
+        $filesBefore = Storage::disk('local')->allFiles('induction/pdf');
+
+        $payload = [
+            '_submission_token' => $token,
+            'subcategory_id' => $fixture['content']->subcategory_id,
+            'title' => $title,
+            'type' => 'pdf',
+            'source' => 'file',
+            'file' => UploadedFile::fake()->createWithContent(
+                'unico.pdf',
+                "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
+            ),
+            'required_time_seconds' => 30,
+            'target_type' => 'roles',
+            'roles' => [$fixture['role']->id],
+            'is_mandatory' => 1,
+            'is_active' => 1,
+        ];
+
+        $this->actingAs($admin)
+            ->post(route('induction.contents.store'), $payload)
+            ->assertRedirect(route('induction.contents.index'));
+
+        $payload['file'] = UploadedFile::fake()->createWithContent(
+            'unico.pdf',
+            "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
+        );
+
+        $this->actingAs($admin)
+            ->post(route('induction.contents.store'), $payload)
+            ->assertRedirect(route('induction.contents.index'));
+
+        $this->assertSame(1, CorporateContent::where('title', $title)->count());
+        $filesAfter = Storage::disk('local')->allFiles('induction/pdf');
+        $this->assertCount(count($filesBefore) + 1, $filesAfter);
+    }
 }

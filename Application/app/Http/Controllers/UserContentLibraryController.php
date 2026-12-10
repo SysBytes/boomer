@@ -154,6 +154,20 @@ class UserContentLibraryController extends Controller
             ['view_time_seconds' => 0, 'status' => 'pending']
         );
 
+        if ($progress->status === 'completed' && $progress->completed_at !== null) {
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'verified' => true,
+                    'completed_at_label' => $progress->completed_at->format('d/m/Y H:i'),
+                    'redirect_url' => route('dashboard.corporate-contents.index'),
+                ]);
+            }
+
+            return redirect()
+                ->route('dashboard.corporate-contents.index')
+                ->with('success', 'Este contenido ya fue validado anteriormente. Puedes consultarlo directamente desde la biblioteca.');
+        }
+
         $required = max(0, (int) $content->required_time_seconds);
 
         if ($request->filled('view_time_seconds') && is_numeric($request->input('view_time_seconds'))) {

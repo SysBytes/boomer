@@ -190,7 +190,7 @@
     $percent = $total > 0 ? round(($viewed->count() / $total) * 100) : 0;
 @endphp
 <div class="content">
-    <h2 class="content-heading">Inducción - Visualización de Contenido</h2>
+    <h2 class="content-heading">Documentación - Visualización de Contenido</h2>
 
     @include('backoffice.induction._alerts')
 
@@ -276,19 +276,19 @@
                         <table class="table table-bordered table-striped table-vcenter js-dataTable-responsive">
                             <thead>
                                 <tr>
-                                    <th scope="col">Usuario</th>
-                                    <th scope="col">Email</th>
-                                    <th scope="col" class="text-center">Fecha y hora de visualización</th>
-                                    <th scope="col" class="text-center" style="width: 260px;">Acciones</th>
+                                    <th scope="col" data-priority="1">Usuario</th>
+                                    <th scope="col" data-priority="4">Email</th>
+                                    <th scope="col" class="text-center" data-priority="3">Fecha y hora de visualización</th>
+                                    <th scope="col" class="text-center text-nowrap" data-priority="2">Acciones</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 @foreach($viewed as $row)
                                     @php
                                         $displayName = ucwords(mb_strtolower($row->user->name));
-                                        $confirmMessage = ($content->is_mandatory && $content->is_active)
-                                            ? "¿Eliminar la visualización de {$displayName}? El usuario volverá a estado pendiente y deberá completar nuevamente este contenido obligatorio y certificar su inducción."
-                                            : "¿Eliminar la visualización de {$displayName}? El contenido volverá a figurar como pendiente para este usuario.";
+                                        $confirmMessage = ($content->is_mandatory && $content->is_active && !$row->user->hasAnyRole(['admin', 'developer']))
+                                            ? "¿Restablecer la visualización de \"{$content->title}\" para {$displayName}? Se eliminarán su registro de lectura y sus evidencias (fotografía y firma) únicamente en este contenido, y el usuario deberá completarlo nuevamente."
+                                            : "¿Restablecer la visualización de \"{$content->title}\" para {$displayName}? Se eliminarán su registro de lectura y sus evidencias (fotografía y firma) únicamente en este contenido.";
 
                                         $evidence = $row->evidence ?? null;
                                         $hasPhoto = $evidence && !empty($evidence->evidence_photo_path);
@@ -298,45 +298,27 @@
                                         $acceptedAtLabel = ($evidence && $evidence->accepted_at)
                                             ? $evidence->accepted_at->format('d/m/Y H:i:s')
                                             : $row->viewed_at->format('d/m/Y H:i:s');
-                                        $evidenceScope = ($evidence && $evidence->content_id)
-                                            ? 'Confirmación específica de este contenido'
-                                            : 'Certificación general de inducción obligatoria';
+                                        $evidenceScope = 'Confirmación de contenido: ' . $content->title;
                                     @endphp
                                     <tr>
                                         <td>{{ $displayName }}</td>
                                         <td>{{ $row->user->email }}</td>
                                         <td class="text-center" data-order="{{ $row->viewed_at->timestamp }}">{{ $row->viewed_at->format('d/m/Y H:i') }}</td>
-                                        <td class="text-center">
+                                        <td class="text-center text-nowrap">
                                             @if($evidence)
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-sm btn-outline-primary me-1 mb-1 mb-sm-0 js-open-evidence-modal"
-                                                    data-user-name="{{ $displayName }}"
-                                                    data-user-email="{{ $row->user->email }}"
-                                                    data-viewed-at="{{ $row->viewed_at->format('d/m/Y H:i:s') }}"
-                                                    data-accepted-at="{{ $acceptedAtLabel }}"
-                                                    data-ip-address="{{ $evidence->ip_address ?? 'N/D' }}"
-                                                    data-photo-url="{{ $photoUrl }}"
-                                                    data-signature-url="{{ $signatureUrl }}"
-                                                    data-evidence-scope="{{ $evidenceScope }}"
-                                                    aria-label="Ver confirmación de lectura de {{ $displayName }}"
-                                                >
+                                                <button type="button" class="btn btn-sm btn-outline-primary me-1 mb-1 mb-sm-0 js-open-evidence-modal" data-user-name="{{ $displayName }}" data-user-email="{{ $row->user->email }}"
+                                                    data-viewed-at="{{ $row->viewed_at->format('d/m/Y H:i:s') }}" data-accepted-at="{{ $acceptedAtLabel }}" data-ip-address="{{ $evidence->ip_address ?? 'N/D' }}" data-photo-url="{{ $photoUrl }}"
+                                                    data-signature-url="{{ $signatureUrl }}" data-evidence-scope="{{ $evidenceScope }}" aria-label="Ver confirmación de lectura de {{ $displayName }}">
                                                     <i class="fa fa-id-card me-1" aria-hidden="true"></i> Ver confirmación
                                                 </button>
                                             @else
                                                 <span class="badge bg-secondary me-1">Sin evidencia</span>
                                             @endif
 
-                                            <form action="{{ route('induction.contents.viewers.reset', [$content->id, $row->user->id]) }}"
-                                                  method="POST"
-                                                  class="d-inline js-confirm-reset-view"
-                                                  data-confirm="{{ $confirmMessage }}">
+                                            <form action="{{ route('induction.contents.viewers.reset', [$content->id, $row->user->id]) }}" method="POST" class="d-inline js-confirm-reset-view" data-confirm="{{ $confirmMessage }}">
                                                 @csrf
                                                 @method('DELETE')
-                                                <button type="submit"
-                                                        class="btn btn-sm btn-outline-danger"
-                                                        title="Eliminar visualización y volver a exigir lectura"
-                                                        aria-label="Eliminar visualización de {{ $displayName }}">
+                                                <button type="submit" class="btn btn-sm btn-outline-danger" title="Eliminar visualización y volver a exigir lectura" aria-label="Eliminar visualización de {{ $displayName }}">
                                                     <i class="fa fa-trash-can me-1" aria-hidden="true"></i> Restablecer
                                                 </button>
                                             </form>
@@ -366,7 +348,7 @@
                                         <td>{{ ucwords(mb_strtolower($user->name)) }}</td>
                                         <td>{{ $user->email }}</td>
                                         <td>
-                                            @foreach($user->roles->when(!$isDeveloper, fn ($roles) => $roles->where('slug', '!=', 'developer')) as $role)
+                                            @foreach($user->roles->when(!$isDeveloper, fn($roles) => $roles->where('slug', '!=', 'developer')) as $role)
                                                 <span class="badge bg-secondary me-1">{{ $role->name }}</span>
                                             @endforeach
                                         </td>
