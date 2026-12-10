@@ -515,6 +515,56 @@ class ContentViewTrackingTest extends TestCase
         $this->assertFalse(Storage::disk('local')->exists($sharedSign));
     }
 
+    public function test_destroy_deletes_content_with_only_pending_progress_and_inactivates_when_completed(): void
+    {
+        $f = $this->fixture();
+
+        // Contenido con solo progreso 'pending' (0 vistos) debe poder eliminarse completamente
+        UserContentProgress::create([
+            'user_id' => $f['pendingUser']->id,
+            'content_id' => $f['content']->id,
+            'view_time_seconds' => 5,
+            'status' => 'pending',
+            'completed_at' => null,
+        ]);
+
+        $this->actingAs($f['admin'])
+            ->delete(route('induction.contents.destroy', $f['content']->id))
+            ->assertRedirect(route('induction.contents.index'))
+            ->assertSessionHas('success', 'Contenido eliminado correctamente.');
+
+        $this->assertNull(CorporateContent::find($f['content']->id));
+        $this->assertSame(0, UserContentProgress::where('content_id', $f['content']->id)->count());
+
+        // Contenido con visualización completada debe inactivarse en lugar de borrarse
+        $completedContent = CorporateContent::create([
+            'subcategory_id' => $f['subcategory']->id,
+            'title' => 'Contenido Con Visto',
+            'type' => 'video',
+            'url' => 'https://vimeo.com/333333',
+            'required_time_seconds' => 0,
+            'is_mandatory' => false,
+            'is_active' => true,
+        ]);
+        $completedContent->roles()->sync([$f['role']->id]);
+
+        UserContentProgress::create([
+            'user_id' => $f['viewer']->id,
+            'content_id' => $completedContent->id,
+            'view_time_seconds' => 10,
+            'status' => 'completed',
+            'completed_at' => now(),
+        ]);
+
+        $this->actingAs($f['admin'])
+            ->delete(route('induction.contents.destroy', $completedContent->id))
+            ->assertRedirect(route('induction.contents.index'));
+
+        $fresh = CorporateContent::find($completedContent->id);
+        $this->assertNotNull($fresh);
+        $this->assertFalse((bool) $fresh->is_active);
+    }
+
     public function test_backoffice_viewers_shows_reading_confirmation_detail_and_serves_private_evidence_files(): void
     {
         $f = $this->fixture();

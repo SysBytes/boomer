@@ -346,18 +346,24 @@ class CorporateContentController extends Controller
     }
 
     /**
-     * Elimina el contenido. Si ya tiene progreso de usuarios registrado,
+     * Elimina el contenido. Si ya tiene visualizaciones completadas por usuarios,
      * no se borra: se inactiva para conservar el histórico de cumplimiento.
      */
     public function destroy(CorporateContent $content)
     {
-        if ($content->userProgress()->exists()) {
+        $hasCompletedViews = $content->userProgress()
+            ->where('status', 'completed')
+            ->whereNotNull('completed_at')
+            ->exists();
+
+        if ($hasCompletedViews) {
             $content->update(['is_active' => false]);
 
             return redirect()->route('induction.contents.index')
-                ->with('success', 'El contenido tiene progreso de usuarios registrado, por lo que fue inactivado en lugar de eliminado.');
+                ->with('success', 'El contenido tiene visualizaciones completadas por usuarios, por lo que fue inactivado en lugar de eliminado.');
         }
 
+        $content->userProgress()->delete();
         $this->deleteStoredFile($content->file_path);
         $content->delete();
 
